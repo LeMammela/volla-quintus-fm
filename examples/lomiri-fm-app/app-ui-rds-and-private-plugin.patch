@@ -1,0 +1,216 @@
+diff --git a/src/main.cpp b/src/main.cpp
+index c850d3e..d79f9b2 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -17,10 +17,47 @@
+  * along with FMRadio.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
++#include <QDBusArgument>
++#include <QDBusConnection>
+ #include <QGuiApplication>
+ #include <QIcon>
+ #include <QQmlApplicationEngine>
+ #include <QQmlFileSelector>
++#include <QQmlContext>
++
++class Rds : public QObject
++{
++    Q_OBJECT
++    Q_PROPERTY(QString stationName MEMBER m_stationName NOTIFY changed)
++    Q_PROPERTY(QString radioText MEMBER m_radioText NOTIFY changed)
++
++public:
++    Rds()
++    {
++        QDBusConnection::sessionBus().connect(
++            "com.lomiri.FMRadioService", "", "org.freedesktop.DBus.Properties",
++            "PropertiesChanged", this, SLOT(propertiesChanged(QString,QVariantMap,QStringList)));
++    }
++
++Q_SIGNALS:
++    void changed();
++
++private Q_SLOTS:
++    void propertiesChanged(const QString &interface, const QVariantMap &properties, const QStringList &)
++    {
++        if (interface != "com.lomiri.FMRadioService.Tuner" || !properties.contains("Metadata"))
++            return;
++        const auto metadata = qdbus_cast<QVariantMap>(properties.value("Metadata"));
++        m_stationName = metadata.value("stationName").toString();
++        m_radioText = metadata.value("radioText").toString();
++        Q_EMIT changed();
++    }
++
++private:
++    QString m_stationName;
++    QString m_radioText;
++};
++
+ 
+ int main(int argc, char *argv[])
+ {
+@@ -33,11 +70,16 @@ int main(int argc, char *argv[])
+     app.setOrganizationDomain("it.mardy.fmradio");
+     app.setWindowIcon(QIcon(":/icons/fmradio"));
+ 
++    QCoreApplication::addLibraryPath(QCoreApplication::applicationDirPath() + "/plugins");
++    Rds rds;
+     QQmlApplicationEngine engine;
++    engine.rootContext()->setContextProperty("fmRds", &rds);
+     if (!qgetenv("APP_ID").isEmpty()) {
+         QQmlFileSelector::get(&engine)->setExtraSelectors({"ubuntu-touch"});
+     }
+     engine.load(QUrl("qrc:/main.qml"));
+ 
+-    return app.exec();
++    return engine.rootObjects().isEmpty() ? 1 : app.exec();
+ }
++
++#include "main.moc"
+diff --git a/src/qml/MainPage.qml b/src/qml/MainPage.qml
+index bb3c7d0..0a74be0 100644
+--- a/src/qml/MainPage.qml
++++ b/src/qml/MainPage.qml
+@@ -9,10 +9,22 @@ Page {
+     property var radioControl: null
+ 
+     title: qsTr("FM radio")
++    property string tunerError: ""
++
++    Connections {
++        target: root.radioControl
++        function onError(error) {
++            root.tunerError = error === Radio.OpenError
++                ? qsTr("Connect a wired headset and try again")
++                : qsTr("FM radio could not complete the request")
++        }
++    }
+ 
+     ColumnLayout {
+         id: layout
+         anchors.fill: parent
++        anchors.margins: 18
++        spacing: 12
+ 
+         Item {
+             Layout.fillWidth: true
+@@ -22,7 +34,8 @@ Page {
+             Label {
+                 id: frequencyLabel
+                 anchors.fill: parent
+-                text: qsTr("%1<br><small>KHz</small>").arg(root.radioControl.frequency / 1000.0)
++                text: qsTr("%1 MHz").arg(
++                    ((root.radioControl.frequency || 89300000) / 1000000).toLocaleString(Qt.locale(), 'f', 1))
+                 textFormat: Text.RichText
+                 font.pointSize: 26
+                 horizontalAlignment: Text.AlignHCenter
+@@ -39,22 +52,52 @@ Page {
+             TextInput {
+                 id: frequencyInput
+                 anchors.fill: parent
+-                inputMethodHints: Qt.ImhDigitsOnly
++                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                 visible: false
+                 horizontalAlignment: Text.AlignHCenter
+                 verticalAlignment: Text.AlignVCenter
+                 font.pointSize: 26
++                onAccepted: focus = false
+                 onActiveFocusChanged: {
+                     if (activeFocus) {
+-                        text = (root.radioControl.frequency / 1000).toString()
++                        text = ((root.radioControl.frequency || 89300000) / 1000000).toFixed(1)
++                        selectAll()
+                     } else {
+-                        root.radioControl.frequency = parseInt(text, 10) * 1000
++                        var mhz = Number(text.replace(",", "."))
++                        if (mhz >= 87.5 && mhz <= 108.0)
++                            root.radioControl.frequency = Math.round(mhz * 10) * 100000
+                         visible = false
+                     }
+                 }
+             }
+         }
+ 
++        Label {
++            Layout.fillWidth: true
++            horizontalAlignment: Text.AlignHCenter
++            text: fmRds.stationName
++            font.pointSize: 18
++            visible: text.length > 0
++        }
++
++        Label {
++            Layout.fillWidth: true
++            horizontalAlignment: Text.AlignHCenter
++            wrapMode: Text.Wrap
++            text: fmRds.radioText
++            visible: text.length > 0
++        }
++
++        Label {
++            Layout.fillWidth: true
++            horizontalAlignment: Text.AlignHCenter
++            wrapMode: Text.Wrap
++            text: root.tunerError || (root.radioControl.antennaConnected ? "" : qsTr("Connect a wired headset"))
++            visible: text.length > 0
++        }
++
++        Item { Layout.fillHeight: true }
++
+         ToolBar {
+             Layout.alignment: Qt.AlignHCenter | Qt.AlignBottom
+             padding: 2
+@@ -65,23 +108,32 @@ Page {
+                 ToolButton {
+                     icon.source: "qrc:/icons/previous"
+                     icon.color: "transparent"
++                    enabled: root.radioControl.state == Radio.ActiveState && !root.radioControl.searching
++                    Accessible.name: qsTr("Previous station")
+                     onClicked: root.radioControl.scanDown()
+                 }
+                 ToolButton {
+                     visible: root.radioControl.state == Radio.StoppedState
+                     icon.source: "qrc:/icons/play"
+                     icon.color: "transparent"
+-                    onClicked: root.radioControl.start()
++                    Accessible.name: qsTr("Play")
++                    onClicked: {
++                        root.tunerError = ""
++                        root.radioControl.start()
++                    }
+                 }
+                 ToolButton {
+                     visible: root.radioControl.state == Radio.ActiveState
+                     icon.source: "qrc:/icons/stop"
+                     icon.color: "transparent"
++                    Accessible.name: qsTr("Stop")
+                     onClicked: root.radioControl.stop()
+                 }
+                 ToolButton {
+                     icon.source: "qrc:/icons/next"
+                     icon.color: "transparent"
++                    enabled: root.radioControl.state == Radio.ActiveState && !root.radioControl.searching
++                    Accessible.name: qsTr("Next station")
+                     onClicked: root.radioControl.scanUp()
+                 }
+ 
+diff --git a/src/qml/main.qml b/src/qml/main.qml
+index 10cac85..9d71c2a 100644
+--- a/src/qml/main.qml
++++ b/src/qml/main.qml
+@@ -9,11 +9,9 @@ ApplicationWindow {
+ 
+     visible: true
+ 
+-    Component.onCompleted: {
+-        pageStack.forceActiveFocus()
+-    }
+-    onActiveFocusControlChanged: console.log("Active focus control: " + activeFocusControl)
+-    onActiveFocusItemChanged: console.log("Active focus item: " + activeFocusItem)
++    title: qsTr("FM radio")
++    width: 380
++    height: 680
+ 
+     StackView {
+         id: pageStack

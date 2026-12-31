@@ -1,0 +1,233 @@
+diff --git a/src/service/mediatek/CMakeLists.txt b/src/service/mediatek/CMakeLists.txt
+index 021188d..ec2599f 100644
+--- a/src/service/mediatek/CMakeLists.txt
++++ b/src/service/mediatek/CMakeLists.txt
+@@ -15,3 +15,8 @@ target_link_libraries(${TARGET} PRIVATE
+ target_include_directories(${TARGET} PRIVATE
+     include  # all of Mediatek platform and kernel includes
+ )
++
++option(QUINTUS_FM_ABI "Use the Volla Quintus MediaTek FM driver ABI" OFF)
++if(QUINTUS_FM_ABI)
++    target_compile_definitions(${TARGET} PRIVATE QUINTUS_FM_ABI)
++endif()
+diff --git a/src/service/mediatek/fmr/common.cpp b/src/service/mediatek/fmr/common.cpp
+index 859d3b3..7d82f33 100644
+--- a/src/service/mediatek/fmr/common.cpp
++++ b/src/service/mediatek/fmr/common.cpp
+@@ -198,8 +198,7 @@ int COM_seek(int fd, int *freq, int band, int dir, int lev)
+ {
+     int ret = 0;
+     struct fm_seek_parm parm;
+-
+-    bzero(&parm, sizeof(struct fm_tune_parm));
++    bzero(&parm, sizeof(parm));
+ 
+     parm.band = band;
+     parm.freq = *freq;
+@@ -437,7 +436,7 @@ int COM_active_af(int fd, RDSData_Struct *rds, int band, uint16_t cur_freq, uint
+ {
+     int ret = 0;
+     int i = 0;
+-    struct fm_tune_parm parm;
++    struct fm_tune_parm parm{};
+     uint16_t rds_on = 0;
+     uint16_t set_freq, sw_freq, org_freq, PAMD_Value, AF_PAMD_LBound, AF_PAMD_HBound;
+     uint16_t PAMD_Level[25];
+diff --git a/src/service/mediatek/fmr/fm.h b/src/service/mediatek/fmr/fm.h
+index e134b7a..afe1aa2 100644
+--- a/src/service/mediatek/fmr/fm.h
++++ b/src/service/mediatek/fmr/fm.h
+@@ -130,6 +130,9 @@ struct fm_tune_parm {
+     uint8_t band;
+     uint8_t space;
+     uint8_t hilo;
++#ifdef QUINTUS_FM_ABI
++    uint8_t deemphasis;
++#endif
+     uint16_t freq;
+ };
+ 
+@@ -286,9 +289,15 @@ struct rds_raw_data {
+ };
+ 
+ struct rds_group_cnt {
++#ifdef QUINTUS_FM_ABI
++    uint32_t total;
++    uint32_t groupA[16];
++    uint32_t groupB[16];
++#else
+     unsigned long total;
+     unsigned long groupA[16]; // RDS groupA counter
+     unsigned long groupB[16]; // RDS groupB counter
++#endif
+ };
+ 
+ enum rds_group_cnt_opcode {
+@@ -434,41 +443,48 @@ typedef struct {
+ } fm_full_cqi_log_t;
+ 
+ // ********** ***********FM IOCTL define start *******************************
++// Quintus encodes the pointer width in _IOWR for these commands.
++#ifdef QUINTUS_FM_ABI
++#define FM_IOCTL_ARG(type) type *
++#else
++#define FM_IOCTL_ARG(type) type
++#endif
++
+ #define FM_IOC_MAGIC        0xf5
+ 
+-#define FM_IOCTL_POWERUP       _IOWR(FM_IOC_MAGIC, 0, struct fm_tune_parm)
+-#define FM_IOCTL_POWERDOWN     _IOWR(FM_IOC_MAGIC, 1, int32_t)
+-#define FM_IOCTL_TUNE          _IOWR(FM_IOC_MAGIC, 2, struct fm_tune_parm)
+-#define FM_IOCTL_SEEK          _IOWR(FM_IOC_MAGIC, 3, struct fm_seek_parm)
+-#define FM_IOCTL_SETVOL        _IOWR(FM_IOC_MAGIC, 4, uint32_t)
++#define FM_IOCTL_POWERUP       _IOWR(FM_IOC_MAGIC, 0, FM_IOCTL_ARG(struct fm_tune_parm))
++#define FM_IOCTL_POWERDOWN     _IOWR(FM_IOC_MAGIC, 1, FM_IOCTL_ARG(int32_t))
++#define FM_IOCTL_TUNE          _IOWR(FM_IOC_MAGIC, 2, FM_IOCTL_ARG(struct fm_tune_parm))
++#define FM_IOCTL_SEEK          _IOWR(FM_IOC_MAGIC, 3, FM_IOCTL_ARG(struct fm_seek_parm))
++#define FM_IOCTL_SETVOL        _IOWR(FM_IOC_MAGIC, 4, FM_IOCTL_ARG(uint32_t))
+ #define FM_IOCTL_GETVOL        _IOWR(FM_IOC_MAGIC, 5, uint32_t)
+-#define FM_IOCTL_MUTE          _IOWR(FM_IOC_MAGIC, 6, uint32_t)
+-#define FM_IOCTL_GETRSSI       _IOWR(FM_IOC_MAGIC, 7, int32_t)
++#define FM_IOCTL_MUTE          _IOWR(FM_IOC_MAGIC, 6, FM_IOCTL_ARG(uint32_t))
++#define FM_IOCTL_GETRSSI       _IOWR(FM_IOC_MAGIC, 7, FM_IOCTL_ARG(int32_t))
+ #define FM_IOCTL_SCAN          _IOWR(FM_IOC_MAGIC, 8, struct fm_scan_parm)
+ #define FM_IOCTL_STOP_SCAN     _IO(FM_IOC_MAGIC,   9)
+ 
+ //IOCTL and struct for test
+-#define FM_IOCTL_GETCHIPID     _IOWR(FM_IOC_MAGIC, 10, uint16_t)
++#define FM_IOCTL_GETCHIPID     _IOWR(FM_IOC_MAGIC, 10, FM_IOCTL_ARG(uint16_t))
+ #define FM_IOCTL_EM_TEST       _IOWR(FM_IOC_MAGIC, 11, struct fm_em_parm)
+ #define FM_IOCTL_RW_REG        _IOWR(FM_IOC_MAGIC, 12, struct fm_ctl_parm)
+ #define FM_IOCTL_GETMONOSTERO  _IOWR(FM_IOC_MAGIC, 13, uint16_t)
+-#define FM_IOCTL_GETCURPAMD    _IOWR(FM_IOC_MAGIC, 14, uint16_t)
++#define FM_IOCTL_GETCURPAMD    _IOWR(FM_IOC_MAGIC, 14, FM_IOCTL_ARG(uint16_t))
+ #define FM_IOCTL_GETGOODBCNT   _IOWR(FM_IOC_MAGIC, 15, uint16_t)
+ #define FM_IOCTL_GETBADBNT     _IOWR(FM_IOC_MAGIC, 16, uint16_t)
+ #define FM_IOCTL_GETBLERRATIO  _IOWR(FM_IOC_MAGIC, 17, uint16_t)
+ 
+ //IOCTL for RDS
+-#define FM_IOCTL_RDS_ONOFF     _IOWR(FM_IOC_MAGIC, 18, uint16_t)
+-#define FM_IOCTL_RDS_SUPPORT   _IOWR(FM_IOC_MAGIC, 19, int32_t)
++#define FM_IOCTL_RDS_ONOFF     _IOWR(FM_IOC_MAGIC, 18, FM_IOCTL_ARG(uint16_t))
++#define FM_IOCTL_RDS_SUPPORT   _IOWR(FM_IOC_MAGIC, 19, FM_IOCTL_ARG(int32_t))
+ 
+ #define FM_IOCTL_RDS_SIM_DATA  _IOWR(FM_IOC_MAGIC, 23, uint32_t)
+-#define FM_IOCTL_IS_FM_POWERED_UP  _IOWR(FM_IOC_MAGIC, 24, uint32_t)
++#define FM_IOCTL_IS_FM_POWERED_UP  _IOWR(FM_IOC_MAGIC, 24, FM_IOCTL_ARG(uint32_t))
+ 
+ //IOCTL for FM over BT
+ #define FM_IOCTL_OVER_BT_ENABLE  _IOWR(FM_IOC_MAGIC, 29, int32_t)
+ 
+ //IOCTL for FM ANTENNA SWITCH
+-#define FM_IOCTL_ANA_SWITCH     _IOWR(FM_IOC_MAGIC, 30, int32_t)
++#define FM_IOCTL_ANA_SWITCH     _IOWR(FM_IOC_MAGIC, 30, FM_IOCTL_ARG(int32_t))
+ #define FM_IOCTL_GETCAPARRAY      _IOWR(FM_IOC_MAGIC, 31, int32_t)
+ 
+ //IOCTL for FM I2S Setting
+@@ -480,10 +496,10 @@ typedef struct {
+ #define FM_IOCTL_SCAN_GETRSSI   _IOWR(FM_IOC_MAGIC, 36, struct fm_rssi_req)
+ #define FM_IOCTL_SETMONOSTERO   _IOWR(FM_IOC_MAGIC, 37, int32_t)
+ #define FM_IOCTL_RDS_BC_RST     _IOWR(FM_IOC_MAGIC, 38, int32_t)
+-#define FM_IOCTL_CQI_GET     _IOWR(FM_IOC_MAGIC, 39, struct fm_cqi_req)
+-#define FM_IOCTL_GET_HW_INFO    _IOWR(FM_IOC_MAGIC, 40, struct fm_hw_info)
++#define FM_IOCTL_CQI_GET     _IOWR(FM_IOC_MAGIC, 39, FM_IOCTL_ARG(struct fm_cqi_req))
++#define FM_IOCTL_GET_HW_INFO    _IOWR(FM_IOC_MAGIC, 40, FM_IOCTL_ARG(struct fm_hw_info))
+ #define FM_IOCTL_GET_I2S_INFO   _IOWR(FM_IOC_MAGIC, 41, fm_i2s_info_t)
+-#define FM_IOCTL_IS_DESE_CHAN   _IOWR(FM_IOC_MAGIC, 42, int32_t)
++#define FM_IOCTL_IS_DESE_CHAN   _IOWR(FM_IOC_MAGIC, 42, FM_IOCTL_ARG(int32_t))
+ #define FM_IOCTL_TOP_RDWR _IOWR(FM_IOC_MAGIC, 43, struct fm_top_rw_parm)
+ #define FM_IOCTL_HOST_RDWR  _IOWR(FM_IOC_MAGIC, 44, struct fm_host_rw_parm)
+ 
+@@ -498,8 +514,8 @@ typedef struct {
+ #define FM_IOCTL_SEEK_NEW       _IOWR(FM_IOC_MAGIC, 61, struct fm_seek_t)
+ #define FM_IOCTL_TUNE_NEW       _IOWR(FM_IOC_MAGIC, 62, struct fm_tune_t)
+ 
+-#define FM_IOCTL_SOFT_MUTE_TUNE _IOWR(FM_IOC_MAGIC, 63, struct fm_softmute_tune_t)/*for soft mute tune*/
+-#define FM_IOCTL_DESENSE_CHECK   _IOWR(FM_IOC_MAGIC, 64, fm_desense_check_t)
++#define FM_IOCTL_SOFT_MUTE_TUNE _IOWR(FM_IOC_MAGIC, 63, FM_IOCTL_ARG(struct fm_softmute_tune_t))/*for soft mute tune*/
++#define FM_IOCTL_DESENSE_CHECK   _IOWR(FM_IOC_MAGIC, 64, FM_IOCTL_ARG(fm_desense_check_t))
+ 
+ //IOCTL for EM
+ #define FM_IOCTL_FULL_CQI_LOG _IOWR(FM_IOC_MAGIC, 70, fm_full_cqi_log_t)
+diff --git a/src/service/mediatek/radio_control.cpp b/src/service/mediatek/radio_control.cpp
+index ae9bdf7..723694f 100644
+--- a/src/service/mediatek/radio_control.cpp
++++ b/src/service/mediatek/radio_control.cpp
+@@ -98,12 +98,18 @@ bool RadioControl::initialize()
+     m_initializationState = InitializationState::Initializing;
+ 
+     bool ok = m_radioDevice.open(QIODevice::ReadWrite);
+-    if (Q_UNLIKELY(!ok)) return false;
++    if (Q_UNLIKELY(!ok)) {
++        m_initializationState = InitializationState::Uninitialized;
++        return false;
++    }
+ 
+-    int rc = COM_pwr_up(fd(), m_fmBand, 893);
++    constexpr int initialFrequency = 893;
++    int rc = COM_pwr_up(fd(), m_fmBand, initialFrequency);
+     if (rc < 0) {
+         qWarning() << "Failed to power on radio device. Please check the "
+             "kernel logs to ensure that the firmware was loaded";
++        m_radioDevice.close();
++        m_initializationState = InitializationState::Uninitialized;
+         return false;
+     }
+     getHardwareInfo();
+@@ -138,6 +144,11 @@ bool RadioControl::initialize()
+     }
+ 
+     m_initializationState = InitializationState::Initialized;
++#ifdef QUINTUS_FM_ABI
++    if (m_queuedFrequency == 0) {
++        updateFrequency(initialFrequency * 100);
++    }
++#endif
+     return true;
+ }
+ 
+@@ -541,6 +552,9 @@ void RadioControl::manualSearch(int currentFreq, int direction)
+     /* Check if we looped over */
+     int startingFrequency = frequency() / 100;
+     if (currentFreq == startingFrequency) {
++#ifdef QUINTUS_FM_ABI
++        COM_tune(fd(), startingFrequency, m_fmBand);
++#endif
+         updateIsSearching(false);
+         return;
+     }
+@@ -580,6 +594,10 @@ void RadioControl::search(int direction)
+ {
+     updateIsSearching(true);
+     int freq = frequency() / 100;
++#ifdef QUINTUS_FM_ABI
++    // The Quintus driver dispatches TUNE and GETRSSI, but has no SEEK handler.
++    manualSearch(freq, direction);
++#else
+     int ret = COM_seek(fd(), &freq, m_fmBand, direction,
+                       FM_SEEKTH_LEVEL_DEFAULT);
+     if (ret == 0) {
+@@ -590,6 +608,7 @@ void RadioControl::search(int direction)
+         qWarning() << "Seek failed, starting manual search";
+         manualSearch(freq, direction);
+     }
++#endif
+ }
+ 
+ void RadioControl::searchBackward()
+@@ -623,7 +642,13 @@ void RadioControl::setFrequency(int frequency)
+         return;
+     }
+ 
++#ifdef QUINTUS_FM_ABI
++    if (COM_tune(fd(), frequency / 100, m_fmBand) == 0) {
++        updateFrequency(frequency);
++    }
++#else
+     COM_tune(fd(), frequency / 100, m_fmBand);
++#endif
+ }
+ 
+ void RadioControl::setMuted(bool muted)

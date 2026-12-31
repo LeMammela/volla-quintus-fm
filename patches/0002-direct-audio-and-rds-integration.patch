@@ -1,0 +1,382 @@
+diff --git a/src/service/abstract_radio_control.cpp b/src/service/abstract_radio_control.cpp
+--- a/src/service/abstract_radio_control.cpp
++++ b/src/service/abstract_radio_control.cpp
+@@ -45,6 +45,7 @@
+     TunerState m_state = TunerState::Stopped;
+     StereoMode m_stereoMode = StereoMode::Auto;
+     int m_volume = 100;
++    QVariantMap m_metadata;
+     AbstractRadioControl *q_ptr;
+ };
+ 
+@@ -222,6 +223,21 @@
+     }
+ }
+ 
++QVariantMap AbstractRadioControl::metadata() const
++{
++    Q_D(const AbstractRadioControl);
++    return d->m_metadata;
++}
++
++void AbstractRadioControl::updateMetadata(const QVariantMap &metadata)
++{
++    Q_D(AbstractRadioControl);
++    if (d->m_metadata != metadata) {
++        d->m_metadata = metadata;
++        Q_EMIT metadataChanged();
++    }
++}
++
+ int AbstractRadioControl::volume() const
+ {
+     Q_D(const AbstractRadioControl);
+diff --git a/src/service/abstract_radio_control.h b/src/service/abstract_radio_control.h
+--- a/src/service/abstract_radio_control.h
++++ b/src/service/abstract_radio_control.h
+@@ -24,6 +24,7 @@
+ 
+ #include <QPair>
+ #include <QString>
++#include <QVariantMap>
+ 
+ namespace FmRadioService {
+ 
+@@ -56,6 +57,7 @@
+     TunerState state() const;
+     StereoMode stereoMode() const;
+     int volume() const;
++    QVariantMap metadata() const;
+ 
+     virtual void cancelSearch() = 0;
+     virtual QPair<int, int> frequencyRange(Band band) const = 0;
+@@ -84,6 +86,7 @@
+     void stateChanged();
+     void stereoChanged();
+     void volumeChanged();
++    void metadataChanged();
+ 
+ protected:
+     void updateBand(Band band);
+@@ -97,6 +100,7 @@
+     void updateState(TunerState state);
+     void updateStereoMode(StereoMode mode);
+     void updateVolume(int volume);
++    void updateMetadata(const QVariantMap &metadata);
+ 
+ private:
+     Q_DECLARE_PRIVATE(AbstractRadioControl)
+diff --git a/src/service/mediatek/radio_control.cpp b/src/service/mediatek/radio_control.cpp
+--- a/src/service/mediatek/radio_control.cpp
++++ b/src/service/mediatek/radio_control.cpp
+@@ -26,10 +26,53 @@
+ #include <QByteArray>
+ #include <QDebug>
+ #include <QFile>
++#include <QProcess>
+ #include <QThread>
+ #include <sys/ioctl.h>
+ 
+ using namespace FmRadioService::Mediatek;
++
++#ifdef QUINTUS_FM_ABI
++static bool pulseCommand(const QStringList &arguments)
++{
++    QProcess command;
++    command.start(QStringLiteral("/usr/bin/pactl"), arguments);
++    if (!command.waitForFinished(1500)) {
++        command.kill();
++        command.waitForFinished(500);
++        qWarning() << "FM PulseAudio command timed out:" << arguments;
++        return false;
++    }
++    if (command.exitStatus() != QProcess::NormalExit || command.exitCode() != 0) {
++        qWarning() << "FM PulseAudio command failed:" << arguments << command.readAllStandardError();
++        return false;
++    }
++    return true;
++}
++
++static bool routeMessage(const QString &message, const QString &parameter = QStringLiteral("null"))
++{
++    return pulseCommand({QStringLiteral("send-message"), QStringLiteral("/letouch/fm"),
++                         message, parameter});
++}
++
++static int gainIndex(int volume)
++{
++    return qRound(qBound(0, volume, 100) * 15.0 / 100.0);
++}
++
++static QString rdsText(const unsigned char *data, int size)
++{
++    QByteArray text(reinterpret_cast<const char *>(data), size);
++    const int terminator = text.indexOf('\r');
++    if (terminator >= 0)
++        text.truncate(terminator);
++    const int nul = text.indexOf('\0');
++    if (nul >= 0)
++        text.truncate(nul);
++    return QString::fromLatin1(text).trimmed();
++}
++#endif
+ 
+ RadioControl::RadioControl(QObject *parent):
+     AbstractRadioControl(parent),
+@@ -42,11 +85,19 @@
+     m_useDirectFmConnection(
+         qEnvironmentVariable("FM_RADIO_SERVICE_DIRECT_AUDIO", "0") != "0")
+ {
++#ifdef QUINTUS_FM_ABI
++    updateVolume(54);
++    m_routeTimer.setInterval(4000);
++    QObject::connect(&m_routeTimer, &QTimer::timeout, this, &RadioControl::renewHeadsetRoute);
++#endif
+     m_rdsTimer.setTimerType(Qt::VeryCoarseTimer);
+     QObject::connect(&m_rdsTimer, &QTimer::timeout,
+                      this, [this]() { readRds(); });
+     QObject::connect(this, &AbstractRadioControl::frequencyChanged,
+                      this, [this]() {
++#ifdef QUINTUS_FM_ABI
++        updateMetadata({});
++#endif
+         m_rdsTimer.setInterval(1000);
+         if (m_rdsTimer.isActive()) {
+             m_rdsTimer.start();
+@@ -187,6 +238,9 @@
+ {
+     qDebug() << Q_FUNC_INFO;
+     int eventsRead = 0;
++#ifdef QUINTUS_FM_ABI
++    auto station = metadata();
++#endif
+ 
+     RDSData_Struct rds;
+ 
+@@ -199,6 +253,14 @@
+         }
+ 
+         eventsRead++;
++#ifdef QUINTUS_FM_ABI
++        if (!isSearching()) {
++            if (rds.event_status & RDS_EVENT_PROGRAMNAME)
++                station.insert("stationName", rdsText(rds.PS_Data.PS[3], 8));
++            if (rds.event_status & RDS_EVENT_LAST_RADIOTEXT)
++                station.insert("radioText", rdsText(rds.RT_Data.TextData[3], 64));
++        }
++#endif
+         if (rds.event_status & (RDS_EVENT_UTCDATETIME | RDS_EVENT_LOCDATETIME)) {
+             qDebug() << "month" << rds.CT.Month;
+             qDebug() << "day" <<   rds.CT.Day;
+@@ -246,6 +308,9 @@
+ 
+         qDebug() << "event status" << hex << rds.event_status;
+     }
++#ifdef QUINTUS_FM_ABI
++    updateMetadata(station);
++#endif
+     qDebug() << "Events read:" << eventsRead;
+     qDebug() << "could read more bytes:" << m_radioDevice.peek(buffer, sizeof(rds));
+ 
+@@ -534,6 +599,10 @@
+     const int freqMin = FMR_BAND_FREQ_L;
+     const int freqMax = FMR_BAND_FREQ_H;
+ 
++#ifdef QUINTUS_FM_ABI
++    if (!m_radioDevice.isOpen())
++        return;
++#endif
+     if (!isSearching()) {
+         qDebug() << "Search was stopped";
+         // Reset to the previous frequency
+@@ -613,13 +682,21 @@
+ 
+ void RadioControl::searchBackward()
+ {
++#ifdef QUINTUS_FM_ABI
++    if (!m_headsetRoute || isSearching()) return;
++#else
+     if (!initialize()) return;
++#endif
+     search(0);
+ }
+ 
+ void RadioControl::searchForward()
+ {
++#ifdef QUINTUS_FM_ABI
++    if (!m_headsetRoute || isSearching()) return;
++#else
+     if (!initialize()) return;
++#endif
+     search(1);
+ }
+ 
+@@ -663,6 +740,19 @@
+ 
+ void RadioControl::setVolume(int volume)
+ {
++#ifdef QUINTUS_FM_ABI
++    volume = qBound(0, volume, 100);
++    int index = gainIndex(volume);
++    if (m_headsetRoute && index != gainIndex(this->volume())) {
++        if (ioctl(fd(), FM_IOCTL_SETVOL, &index) != 0 ||
++            !routeMessage(QStringLiteral("gain"), QString::number(index))) {
++            stop();
++            updateError(Error(Error::ResourceError, "Cannot change FM headset volume"));
++            return;
++        }
++    }
++    updateVolume(volume);
++#else
+     // max volume is 15
+     int fmVolume = (volume * 15) / 100;
+     if (ioctl(fd(), FM_IOCTL_SETVOL, &fmVolume) != 0)
+@@ -671,21 +761,54 @@
+ 	}
+ 
+     //m_playback.setVolume(volume);
+-}
++#endif
++}
++
++#ifdef QUINTUS_FM_ABI
++void RadioControl::renewHeadsetRoute()
++{
++    if (!routeMessage(QStringLiteral("renew"))) {
++        stop();
++        updateError(Error(Error::ResourceError, "FM headset route was lost"));
++    }
++}
++#endif
+ 
+ void RadioControl::start()
+ {
++#ifdef QUINTUS_FM_ABI
++    if (m_headsetRoute)
++        return;
++    if (!m_outputObserver.wiredOutputIsAvailable()) {
++        updateError(Error(Error::ResourceError, "Connect a wired headset to listen to FM"));
++        return;
++    }
++#endif
+     if (initialize()) {
+         if (m_queuedFrequency > 0) {
+             setFrequency(m_queuedFrequency);
+             m_queuedFrequency = 0;
+         }
++#ifdef QUINTUS_FM_ABI
++        int index = gainIndex(volume());
++        if (ioctl(fd(), FM_IOCTL_SETVOL, &index) != 0 ||
++            !pulseCommand({QStringLiteral("load-module"), QStringLiteral("module-letouch-fm"),
++                           QStringLiteral("activate=yes"), QStringLiteral("gain=%1").arg(index)})) {
++            stop();
++            updateError(Error(Error::ResourceError, "Cannot open the FM headset route"));
++            return;
++        }
++        m_headsetRoute = true;
++        m_routeTimer.start();
++        updateState(TunerState::Active);
++#else
+         qDebug() << "Using direct FM connection:" << m_useDirectFmConnection;
+         if (m_useDirectFmConnection) {
+             initAudio();
+         } else {
+             m_playback.start();
+         }
++#endif
+     } else {
+         updateError(Error(Error::TunerError, "Cannot initialize tuner"));
+     }
+@@ -693,11 +816,21 @@
+ 
+ void RadioControl::stop()
+ {
++#ifdef QUINTUS_FM_ABI
++    if (m_headsetRoute) {
++        m_routeTimer.stop();
++        routeMessage(QStringLiteral("stop"));
++        m_headsetRoute = false;
++    }
++    if (!m_radioDevice.isOpen())
++        return;
++#else
+     if (m_useDirectFmConnection) {
+         closeAudio();
+     } else {
+         m_playback.stop();
+     }
++#endif
+ 
+     disableRds();
+     if (isSearching()) {
+@@ -706,4 +839,8 @@
+     COM_pwr_down(fd(), FM_RX);
+     m_radioDevice.close();
+     m_initializationState = Uninitialized;
+-}
++#ifdef QUINTUS_FM_ABI
++    updateMetadata({});
++    updateState(TunerState::Stopped);
++#endif
++}
+diff --git a/src/service/mediatek/radio_control.h b/src/service/mediatek/radio_control.h
+--- a/src/service/mediatek/radio_control.h
++++ b/src/service/mediatek/radio_control.h
+@@ -76,6 +76,11 @@
+ 
+     bool initAudio();
+     void closeAudio();
++#ifdef QUINTUS_FM_ABI
++    void renewHeadsetRoute();
++    QTimer m_routeTimer;
++    bool m_headsetRoute = false;
++#endif
+     int setAfeReg(int reg, int value, int mask);
+     int setAnalogReg(int reg, int value, int mask);
+     uint32_t getAnalogReg(int reg);
+diff --git a/src/service/tuner.cpp b/src/service/tuner.cpp
+--- a/src/service/tuner.cpp
++++ b/src/service/tuner.cpp
+@@ -91,6 +91,8 @@
+         QObject::connect(m_control.data(),
+                          &AbstractRadioControl::volumeChanged,
+                          q, &Tuner::volumeChanged);
++        QObject::connect(m_control.data(), &AbstractRadioControl::metadataChanged,
++                         q, &Tuner::metadataChanged);
+     }
+ }
+ 
+@@ -170,8 +172,8 @@
+ 
+ QVariantMap Tuner::metadata() const
+ {
+-    // TODO: implement
+-    return QVariantMap();
++    Q_D(const Tuner);
++    return d->m_control->metadata();
+ }
+ 
+ void Tuner::setBand(Band band)
+diff --git a/src/service/tuner.h b/src/service/tuner.h
+--- a/src/service/tuner.h
++++ b/src/service/tuner.h
+@@ -77,6 +77,7 @@
+     void stateChanged();
+     void stereoChanged();
+     void volumeChanged();
++    void metadataChanged();
+ 
+ private:
+     Q_DECLARE_PRIVATE(Tuner)
+diff --git a/src/service/tuner_adaptor.cpp b/src/service/tuner_adaptor.cpp
+--- a/src/service/tuner_adaptor.cpp
++++ b/src/service/tuner_adaptor.cpp
+@@ -104,6 +104,8 @@
+                      q, &TunerAdaptor::stereoChanged);
+     QObject::connect(tuner, &Tuner::volumeChanged,
+                      q, &TunerAdaptor::volumeChanged);
++    QObject::connect(tuner, &Tuner::metadataChanged,
++                     q, &TunerAdaptor::metadataChanged);
+ }
+ 
+ bool TunerAdaptorPrivate::isSameClient() const

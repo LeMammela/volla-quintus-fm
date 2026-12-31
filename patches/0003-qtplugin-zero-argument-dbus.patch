@@ -1,0 +1,39 @@
+diff --git a/src/qtplugin/radio_control.cpp b/src/qtplugin/radio_control.cpp
+index 143ebd4..234c9f9 100644
+--- a/src/qtplugin/radio_control.cpp
++++ b/src/qtplugin/radio_control.cpp
+@@ -83,9 +83,7 @@ public:
+     void watchErrors(const QDBusPendingCall &call);
+     void onSuccessfulCompletion(const QDBusPendingCall &call,
+                                 MethodCb callback);
+-    void call(const QString &method,
+-              const QVariant &arg1 = QVariant(),
+-              const QVariant &arg2 = QVariant());
++    void call(const QString &method);
+     void setProperty(const QString &name, const QVariant &value,
+                      VoidMethodCb callback = [](){});
+ 
+@@ -226,17 +224,19 @@ void RadioControlPrivate::onSuccessfulCompletion(const QDBusPendingCall &call,
+     });
+ }
+ 
+-void RadioControlPrivate::call(const QString &method,
+-                               const QVariant &arg1, const QVariant &arg2)
++void RadioControlPrivate::call(const QString &method)
+ {
+-    QDBusPendingCall call = m_tuner->asyncCall(method, arg1, arg2);
+-    watchErrors(call);
++    if (m_tuner)
++        watchErrors(m_tuner->asyncCallWithArgumentList(method, {}));
+ }
+ 
+ void RadioControlPrivate::setProperty(const QString &name,
+                                       const QVariant &value,
+                                       VoidMethodCb callback)
+ {
++    if (!m_tuner)
++        return;
++
+     QDBusMessage msg = QDBusMessage::createMethodCall(
+         m_tuner->service(),
+         m_tuner->path(),

@@ -1,0 +1,9 @@
+---
+clickable_minimum_required: 8
+builder: qbs
+env_vars:
+  TARGET_SYSTEM: UbuntuTouch
+default:
+  - build
+  - install
+  - launch

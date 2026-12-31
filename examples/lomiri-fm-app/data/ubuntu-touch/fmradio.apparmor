@@ -1,0 +1,6 @@
+{
+  "policy_groups": [
+    "fm_radio"
+  ],
+  "policy_version": 20.04
+}

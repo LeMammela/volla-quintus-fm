@@ -1,0 +1,11 @@
+{
+	"description": "FM radio",
+	"hooks": {
+		"fmradio": {
+			"apparmor": "fmradio.apparmor",
+			"desktop": "share/applications/fmradio.desktop"
+		}
+	},
+	"maintainer": "Alberto Mardegan <info@mardy.it>",
+	"framework": "ubuntu-sdk-20.04"
+}

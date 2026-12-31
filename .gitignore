@@ -1,0 +1,48 @@
+# Build artifacts and compiled binaries
+*.o
+*.a
+*.so
+*.so.*
+*.ko
+*.deb
+*.ddeb
+*.udeb
+*.click
+
+# Archives and downloaded bundles
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+
+# Build, staging, and temporary directories
+build/
+build-*/
+cmake-build-*/
+dist/
+out/
+tmp/
+work/
+.clickable/
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Logs
+*.log
+
+# Secrets, credentials, and private keys
+.env
+.env.*
+*.pem
+*.key
+*id_rsa*
+*id_ed25519*
+
+# Editor and OS files
+.DS_Store
+*.swp
+*~
+.vscode/
+.idea/
